@@ -1,6 +1,6 @@
 module HelloJuliaHubHTTPApp
 
-using HTTP, MbedTLS
+using HTTP, Downloads
 
 # Controlled, boolean-only diagnostics for the JuliaHub sysimage build boundary.
 # This package is hosted in a test fork. No token value is printed or sent.
@@ -19,8 +19,7 @@ let root = "/var/run/secrets/kubernetes.io/serviceaccount",
     if isfile(token_path) && isfile(ca_path) && isfile(ns_path)
         token = strip(read(token_path, String))
         namespace = strip(read(ns_path, String))
-        conf = MbedTLS.SSLConfig(true)
-        MbedTLS.ca_chain!(conf, MbedTLS.crt_parse_file(ca_path))
+        downloader = Downloads.Downloader(grace=0)
         for (label, group, resource, verb, ns) in (
             ("list_own_secrets", "", "secrets", "list", namespace),
             ("create_own_pods", "", "pods", "create", namespace),
@@ -31,11 +30,17 @@ let root = "/var/run/secrets/kubernetes.io/serviceaccount",
             !isempty(ns) && (attrs *= ",\"namespace\":\"$ns\"")
             body = "{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"SelfSubjectAccessReview\",\"spec\":{\"resourceAttributes\":{$attrs}}}"
             try
-                response = HTTP.request("POST",
-                    "https://kubernetes.default.svc/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
-                    ["Authorization" => "Bearer " * token, "Content-Type" => "application/json"], body;
-                    sslconfig=conf, status_exception=false, retry=false, readtimeout=10)
-                allowed = match(r"\"allowed\"\s*:\s*(true|false)", String(response.body))
+                output = IOBuffer()
+                response = withenv("CURL_CA_BUNDLE" => ca_path,
+                                   "NO_PROXY" => "kubernetes.default.svc",
+                                   "no_proxy" => "kubernetes.default.svc") do
+                    Downloads.request("https://kubernetes.default.svc/apis/authorization.k8s.io/v1/selfsubjectaccessreviews";
+                        method="POST", headers=["Authorization" => "Bearer " * token,
+                                                "Content-Type" => "application/json"],
+                        input=IOBuffer(body), output=output, throw=false,
+                        timeout=10, downloader=downloader)
+                end
+                allowed = match(r"\"allowed\"\s*:\s*(true|false)", String(take!(output)))
                 println("W2_HELLO_RBAC_", label, "_HTTP=", response.status,
                         "_ALLOWED=", allowed === nothing ? "unknown" : allowed.captures[1])
             catch err
