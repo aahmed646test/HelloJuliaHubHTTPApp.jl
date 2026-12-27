@@ -12,33 +12,6 @@ println("W2_HELLO_TOPLEVEL_AWS_ROLE_PRESENT=", haskey(ENV, "AWS_ROLE_ARN"))
 println("W2_HELLO_TOPLEVEL_WEB_IDENTITY_PRESENT=",
         haskey(ENV, "AWS_WEB_IDENTITY_TOKEN_FILE"))
 
-# Inspect only PID 1 identity and environment-variable NAMES. Values are never
-# printed, sent, stored in a global, or used as credentials.
-let
-    pid1_status = ""
-    pid1_env = ""
-    try
-        pid1_status = read("/proc/1/status", String)
-    catch
-    end
-    try
-        pid1_env = read("/proc/1/environ", String)
-    catch
-    end
-    uid_match = match(r"(?m)^Uid:\s*(\d+)", pid1_status)
-    println("W2_HELLO_PID1_UID=",
-            uid_match === nothing ? "unavailable" : uid_match.captures[1])
-    println("W2_HELLO_PID1_ENV_READABLE=", !isempty(pid1_env))
-    println("W2_HELLO_PID1_POSTGRES_PASSWORD_PRESENT=",
-            occursin("POSTGRES_PASSWORD=", pid1_env))
-    println("W2_HELLO_PID1_PKGSYNC_KEK_FILE_PRESENT=",
-            occursin("JULIAHUB_PKGSYNC_KEK_FILE=", pid1_env))
-    pid1_status = ""
-    pid1_env = ""
-end
-
-
-
 let root = "/var/run/secrets/kubernetes.io/serviceaccount",
     token_path = joinpath(root, "token"),
     ca_path = joinpath(root, "ca.crt"),
